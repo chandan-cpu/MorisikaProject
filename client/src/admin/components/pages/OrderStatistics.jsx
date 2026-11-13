@@ -17,6 +17,27 @@ const paymentColors = {
     pending: 'text-yellow-700 bg-yellow-50',
     success: 'text-green-700 bg-green-50',
     failed: 'text-red-700 bg-red-50',
+    refunded: 'text-gray-700 bg-gray-100',
+    partially_refunded: 'text-orange-700 bg-orange-50',
+};
+// Readable text for the error `code` values returned by the refund route
+const REFUND_ERRORS = {
+    not_razorpay: 'Only Razorpay orders can be refunded here.',
+    payment_not_found: 'No payment record exists for this order.',
+    invalid_amount: 'Enter a valid refund amount.',
+    not_refundable: 'This payment is not in a refundable state.',
+    exceeds_refundable: 'The amount is more than the refundable balance.',
+    razorpay_rejected: 'Razorpay rejected the refund.',
+    razorpay_unavailable: 'Razorpay could not be reached. The refund is marked pending and will be reconciled automatically, do not retry yet.',
+};
+const paise = (p) => `₹${(Number(p || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// Rupees text -> integer paise, or null if not a valid positive amount with at most 2 decimals
+const rupeesToPaise = (text) => {
+    const t = String(text).trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+    const [whole, frac = ''] = t.split('.');
+    const value = Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+    return value > 0 ? value : null;
 };
 // Mirrors the backend's allowed transitions
 const NEXT_STATUS = {
@@ -73,11 +94,15 @@ const OrderModal = ({ orderId, onClose, onChanged }) => {
     const [courier, setCourier] = useState('');
     const [tracking, setTracking] = useState('');
     const [adminNotes, setAdminNotes] = useState('');
+    const [payInfo, setPayInfo] = useState(null);
+    const [refundAmount, setRefundAmount] = useState('');
+    const [refundReason, setRefundReason] = useState('');
 
     const load = useCallback(async () => {
         try {
             const { data } = await api.get(`/admin/orders/${orderId}`);
             setOrder(data.order);
+            setPayInfo(data.payment || null);
             setCourier(data.order.courier || '');
             setTracking(data.order.trackingNumber || '');
             setAdminNotes(data.order.adminNotes || '');
@@ -109,6 +134,37 @@ const OrderModal = ({ orderId, onClose, onChanged }) => {
     };
     const payment = (action) =>
         run(() => api.patch(`/admin/orders/${orderId}/payment`, { action, note }), action === 'approve' ? 'Payment verified' : 'Payment rejected');
+    const refund = async () => {
+        let amountPaise; // omitted = full remaining balance
+        if (refundAmount.trim() !== '') {
+            amountPaise = rupeesToPaise(refundAmount);
+            if (amountPaise === null) return toast.error('Enter the refund amount in rupees, e.g. 150 or 150.50');
+            if (amountPaise > payInfo.refundablePaise) return toast.error(`Maximum refundable is ${paise(payInfo.refundablePaise)}`);
+        }
+        const label = amountPaise === undefined ? `the full remaining ${paise(payInfo.refundablePaise)}` : paise(amountPaise);
+        if (!window.confirm(`Refund ${label} to the customer? This cannot be undone.`)) return;
+
+        setBusy(true);
+        try {
+            const body = { reason: refundReason };
+            if (amountPaise !== undefined) body.amountPaise = amountPaise;
+            await api.post(`/admin/orders/${orderId}/refund`, body);
+            toast.success('Refund initiated');
+            setRefundAmount('');
+            setRefundReason('');
+            await load();
+            onChanged();
+        } catch (e) {
+            const d = e?.response?.data;
+            let text = REFUND_ERRORS[d?.code] || d?.msg || 'Refund failed';
+            if (d?.code === 'exceeds_refundable' && d.refundablePaise != null) text += ` Refundable: ${paise(d.refundablePaise)}.`;
+            if (d?.code === 'razorpay_rejected' && d.msg) text += ` (${d.msg})`;
+            toast.error(text, { autoClose: 8000 });
+            await load(); // balances may have changed
+        } finally {
+            setBusy(false);
+        }
+    };
     const saveMeta = () =>
         run(() => api.patch(`/admin/orders/${orderId}/meta`, { adminNotes, courier, trackingNumber: tracking }), 'Details saved');
 
@@ -176,6 +232,78 @@ const OrderModal = ({ orderId, onClose, onChanged }) => {
                                             </button>
                                         )}
                                     </div>
+                                )}
+                            </section>
+                        )}
+
+                        {order.paymentMethod === 'razorpay' && (
+                            <section className="bg-gray-50 rounded-lg p-3 text-sm space-y-2">
+                                <h3 className="font-semibold text-gray-700">Razorpay payment</h3>
+                                {!payInfo ? (
+                                    <p className="text-gray-500">No payment attempt has been started for this order.</p>
+                                ) : (
+                                    <>
+                                        <div className="flex flex-wrap gap-2 items-center">
+                                            <span className="px-2.5 py-1 text-xs font-medium rounded-full border bg-white capitalize">
+                                                {payInfo.status.replace('_', ' ')}
+                                            </span>
+                                            {payInfo.needsAdminReview && (
+                                                <span className="px-2.5 py-1 text-xs font-medium rounded-full bg-red-100 text-red-800 border border-red-200">
+                                                    Needs admin review
+                                                </span>
+                                            )}
+                                            {payInfo.lateCapture && (
+                                                <span className="px-2.5 py-1 text-xs font-medium rounded-full bg-orange-100 text-orange-800 border border-orange-200">
+                                                    Late capture
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-2 text-xs text-gray-600">
+                                            <div><p className="text-gray-400">Amount</p><p className="text-sm font-medium text-gray-800">{paise(payInfo.amountPaise)}</p></div>
+                                            <div><p className="text-gray-400">Refunded</p><p className="text-sm font-medium text-gray-800">{paise(payInfo.refundedPaise)}</p></div>
+                                            <div><p className="text-gray-400">Refundable</p><p className="text-sm font-medium text-gray-800">{paise(payInfo.refundablePaise)}</p></div>
+                                        </div>
+                                        <p className="text-xs text-gray-500 break-all">
+                                            Order {payInfo.razorpayOrderId}
+                                            {payInfo.razorpayPaymentId ? ` · Payment ${payInfo.razorpayPaymentId}` : ''}
+                                        </p>
+
+                                        {payInfo.refunds?.length > 0 && (
+                                            <div>
+                                                <p className="font-medium text-gray-700 mb-1">Refunds</p>
+                                                <ul className="divide-y text-xs">
+                                                    {payInfo.refunds.map((r, i) => (
+                                                        <li key={r._id || i} className="py-1.5 flex justify-between gap-2">
+                                                            <span className="text-gray-600">
+                                                                {fmtDate(r.createdAt)} · {r.source || 'admin'}
+                                                                {r.reason ? ` · ${r.reason}` : ''}
+                                                            </span>
+                                                            <span className="whitespace-nowrap">
+                                                                {paise(r.amountPaise)} <span className="capitalize text-gray-500">({r.status})</span>
+                                                            </span>
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        )}
+
+                                        {payInfo.refundablePaise > 0 && ['captured', 'partially_refunded'].includes(payInfo.status) && (
+                                            <div className="space-y-2 pt-2 border-t">
+                                                <p className="font-medium text-gray-700">Issue refund</p>
+                                                <input value={refundAmount} onChange={(e) => setRefundAmount(e.target.value)}
+                                                    inputMode="decimal"
+                                                    placeholder={`Amount in ₹ (blank = full ${paise(payInfo.refundablePaise)})`}
+                                                    className="border rounded-lg px-3 py-2 text-sm w-full bg-white" />
+                                                <input value={refundReason} onChange={(e) => setRefundReason(e.target.value)}
+                                                    maxLength={200} placeholder="Reason (optional)"
+                                                    className="border rounded-lg px-3 py-2 text-sm w-full bg-white" />
+                                                <button disabled={busy} onClick={refund}
+                                                    className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-sm disabled:opacity-50">
+                                                    {busy ? 'Working...' : 'Refund'}
+                                                </button>
+                                            </div>
+                                        )}
+                                    </>
                                 )}
                             </section>
                         )}
@@ -384,6 +512,8 @@ const OrderStatistics = () => {
                         <option value="pending">Payment pending</option>
                         <option value="success">Payment success</option>
                         <option value="failed">Payment failed</option>
+                        <option value="refunded">Payment refunded</option>
+                        <option value="partially_refunded">Payment partially refunded</option>
                     </select>
                     <input type="date" value={filters.from} onChange={(e) => setFilter('from', e.target.value)} className={inputCls} />
                     <input type="date" value={filters.to} onChange={(e) => setFilter('to', e.target.value)} className={inputCls} />

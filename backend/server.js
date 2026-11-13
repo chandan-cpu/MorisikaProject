@@ -10,6 +10,11 @@ const orderAndCartRoutes=require('./routes/orderAndCart.routes');
 const adminRoutes=require('./routes/admin.routes');
 
 require('dotenv').config();
+// Loads Razorpay config; throws at startup if the Razorpay env vars are missing
+require('./config/razorpay');
+const paymentRoutes=require('./routes/payment.routes');
+const { handleWebhook } = require('./controllers/payment.controller');
+const { startPaymentExpiryJob } = require('./utils/paymentExpiryJob');
 const app=express();
 const PORT=process.env.PORT
 
@@ -36,6 +41,10 @@ app.use(cors({
   credentials: true,
 }));
 
+// Razorpay webhook needs the raw body for signature verification, so it must be
+// mounted BEFORE express.json()
+app.post('/api/payment/webhook', express.raw({ type: '*/*', limit: '1mb' }), handleWebhook);
+
 app.use(express.json());
 app.use(cookieParser());
 
@@ -54,6 +63,9 @@ app.use('/api/product',productRoutes);
 //order and cart routes
 app.use('/api/cart',orderAndCartRoutes);
 
+//payment routes (Razorpay)
+app.use('/api/payment',paymentRoutes);
+
 //admin routes (admin role required)
 app.use('/api/admin',adminRoutes);
 
@@ -61,6 +73,7 @@ require('./config/cleanUp');
 
 app.listen(PORT,()=>{
     connectDb();
+    startPaymentExpiryJob();
     console.log('Server is running on port '+PORT);
 })
 

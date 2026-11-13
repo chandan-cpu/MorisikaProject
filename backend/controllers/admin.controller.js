@@ -4,10 +4,13 @@ const User = require('../models/user.Model');
 const StockMovement = require('../models/StockMovement.model');
 const Category = require('../models/Category.model');
 const slugify = require('slugify');
+const Payment = require('../models/Payment.model');
 const { changeStock, setStock, restoreStock } = require('../utils/inventory');
+const { refundPayment, refundable } = require('../utils/refunds');
+const { cancelRazorpayOrder } = require('../utils/razorpayOrders');
 
 const STATUSES = ['pending', 'paid', 'shipped', 'delivered', 'cancelled'];
-const PAYMENT_STATUSES = ['pending', 'success', 'failed'];
+const PAYMENT_STATUSES = ['pending', 'success', 'failed', 'refunded', 'partially_refunded'];
 
 // Allowed status transitions
 const TRANSITIONS = {
@@ -30,7 +33,7 @@ const getAllOrders = async (req, res) => {
     const filter = {};
     if (STATUSES.includes(status)) filter.status = status;
     if (PAYMENT_STATUSES.includes(paymentStatus)) filter.paymentStatus = paymentStatus;
-    if (['upi', 'cod', 'whatsapp'].includes(paymentMethod)) filter.paymentMethod = paymentMethod;
+    if (['upi', 'cod', 'whatsapp', 'razorpay'].includes(paymentMethod)) filter.paymentMethod = paymentMethod;
 
     const range = {};
     if (from && !isNaN(new Date(from))) range.$gte = new Date(from);
@@ -76,7 +79,75 @@ const getOrderById = async (req, res) => {
       .populate('items.product', 'name images')
       .populate('statusHistory.changedBy', 'name');
     if (!order) return res.status(404).json({ msg: 'Order not found' });
-    res.json({ order });
+
+    let payment = null;
+    if (order.paymentMethod === 'razorpay') {
+      const p = await Payment.findOne({ order: order._id });
+      if (p) {
+        payment = {
+          status: p.status,
+          razorpayOrderId: p.razorpayOrderId,
+          razorpayPaymentId: p.razorpayPaymentId,
+          amountPaise: p.amountPaise,
+          refundedPaise: p.refundedPaise || 0,
+          refundablePaise: refundable(p),
+          refunds: p.refunds,
+          lateCapture: p.lateCapture,
+          needsAdminReview: p.needsAdminReview,
+        };
+      }
+    }
+    res.json({ order, payment });
+  } catch (error) {
+    res.status(500).json({ msg: 'Server Error: ' + error.message });
+  }
+};
+
+// POST /api/admin/orders/:orderId/refund  { amountPaise?, reason? }
+// amountPaise (integer, paise) omitted = refund the full remaining balance
+const refundOrder = async (req, res) => {
+  try {
+    const { amountPaise, reason } = req.body;
+    const order = await Order.findOne({ orderId: req.params.orderId });
+    if (!order) return res.status(404).json({ msg: 'Order not found' });
+    if (order.paymentMethod !== 'razorpay') {
+      return res.status(400).json({ msg: 'Only Razorpay orders can be refunded here', code: 'not_razorpay' });
+    }
+
+    const payment = await Payment.findOne({ order: order._id });
+    if (!payment) return res.status(404).json({ msg: 'Payment not found', code: 'payment_not_found' });
+
+    let amount;
+    if (amountPaise === undefined || amountPaise === null || amountPaise === '') {
+      amount = refundable(payment);
+    } else {
+      amount = Number(amountPaise);
+    }
+    if (!Number.isInteger(amount) || amount <= 0) {
+      return res.status(400).json({
+        msg: amount === 0 ? 'Nothing left to refund' : 'amountPaise must be a positive whole number of paise',
+        code: 'invalid_amount',
+      });
+    }
+
+    const result = await refundPayment(payment._id, amount, {
+      source: 'admin',
+      reason: typeof reason === 'string' ? reason : '',
+      requestedBy: req.user.id,
+    });
+    if (!result.ok) {
+      return res.status(result.http).json({ msg: result.msg, code: result.code, refundablePaise: result.refundablePaise });
+    }
+
+    const fresh = await Order.findById(order._id).select('orderId status paymentStatus');
+    res.status(201).json({
+      msg: 'Refund initiated',
+      refund: result.refund,
+      paymentStatus: result.payment.status,
+      orderPaymentStatus: fresh.paymentStatus,
+      refundedPaise: result.payment.refundedPaise,
+      refundablePaise: refundable(result.payment),
+    });
   } catch (error) {
     res.status(500).json({ msg: 'Server Error: ' + error.message });
   }
@@ -98,6 +169,21 @@ const updateOrderStatus = async (req, res) => {
     }
     if (!TRANSITIONS[order.status].includes(status)) {
       return res.status(400).json({ msg: `Cannot change order from ${order.status} to ${status}` });
+    }
+    // Unpaid orders can't be shipped, except cash on delivery (paid at delivery)
+    if (order.status === 'pending' && status === 'shipped' && order.paymentMethod !== 'cod') {
+      return res.status(400).json({ msg: 'Cannot ship an order that has not been paid' });
+    }
+    // Razorpay orders are marked paid only by the verified payment flow
+    if (status === 'paid' && order.paymentMethod === 'razorpay') {
+      return res.status(400).json({ msg: 'Razorpay orders are marked paid automatically' });
+    }
+
+    // Razorpay: unpaid orders are cancelled atomically; paid orders are refunded in full first
+    if (status === 'cancelled' && order.paymentMethod === 'razorpay') {
+      const result = await cancelRazorpayOrder(order._id, { note: note || 'Cancelled by admin', changedBy: req.user.id });
+      if (!result.ok) return res.status(result.http).json({ msg: result.msg, code: result.code });
+      return res.json({ msg: 'Order status updated', order: result.order });
     }
 
     if (status === 'paid') {
@@ -147,6 +233,9 @@ const verifyPayment = async (req, res) => {
     const order = await Order.findOne({ orderId: req.params.orderId });
     if (!order) return res.status(404).json({ msg: 'Order not found' });
 
+    if (order.paymentMethod === 'razorpay') {
+      return res.status(400).json({ msg: 'Razorpay payments are verified automatically' });
+    }
     if (['cancelled', 'delivered'].includes(order.status)) {
       return res.status(400).json({ msg: `Cannot verify payment on a ${order.status} order` });
     }
@@ -597,7 +686,7 @@ const deleteReview = async (req, res) => {
 };
 
 module.exports = {
-  getStats, getAllOrders, getOrderById, updateOrderStatus, verifyPayment, updateOrderMeta,
+  getStats, getAllOrders, getOrderById, updateOrderStatus, verifyPayment, updateOrderMeta, refundOrder,
   getInventory, updateInventory, getStockHistory,
   getAdminProducts,
   listCategories, createCategory, updateCategory, deleteCategory,

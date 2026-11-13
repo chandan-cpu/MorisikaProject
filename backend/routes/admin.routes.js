@@ -8,6 +8,7 @@ const {
   updateOrderStatus,
   verifyPayment,
   updateOrderMeta,
+  refundOrder,
   getInventory,
   updateInventory,
   getStockHistory,
@@ -31,6 +32,7 @@ routes.get('/orders/:orderId', getOrderById);
 routes.patch('/orders/:orderId/status', updateOrderStatus);
 routes.patch('/orders/:orderId/payment', verifyPayment);
 routes.patch('/orders/:orderId/meta', updateOrderMeta);
+routes.post('/orders/:orderId/refund', refundOrder);
 
 routes.get('/inventory', getInventory);
 routes.patch('/inventory/:productId', updateInventory);

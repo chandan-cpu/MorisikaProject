@@ -2,6 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import api from "../axios";
 import { toast } from "react-toastify";
+import {
+  PAYMENT_STATUS_LABELS,
+  PAYMENT_STATUS_STYLES,
+  canPayNow,
+  fmtDateTime,
+  isPaymentExpired,
+  paiseToRupees,
+  startRazorpayPayment,
+} from "../utils/razorpay";
 
 const statusSteps = ["pending", "paid", "shipped", "delivered"];
 
@@ -22,6 +31,7 @@ const TrackOrder = () => {
   const [showTrackingOnMobile, setShowTrackingOnMobile] = useState(false);
   const [isCancellingOrder, setIsCancellingOrder] = useState(false);
   const [showCancelDialog, setShowCancelDialog] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -99,6 +109,45 @@ const TrackOrder = () => {
     return ["pending", "paid"].includes(order.status);
   }, [order]);
 
+  const refreshOrders = async () => {
+    try {
+      const response = await api.get(`/cart/orders`);
+      setOrders(response?.data?.orders || []);
+    } catch {
+      // keep what is on screen
+    }
+  };
+
+  const handlePayNow = async () => {
+    if (!order?.orderId || isPaying || !canPayNow(order)) {
+      return;
+    }
+
+    setIsPaying(true);
+    try {
+      const result = await startRazorpayPayment(order.orderId, {
+        prefill: {
+          name: order.shippingAddress?.fullName,
+          contact: order.shippingAddress?.phone,
+        },
+        onPaymentFailed: () => toast.error("Payment failed. You can try again."),
+      });
+
+      if (result.outcome === "paid") {
+        toast.success("Payment successful! Your order is confirmed.");
+      } else if (result.outcome === "dismissed") {
+        toast.info("Payment not completed. You can retry with Pay now.");
+      } else if (result.outcome === "pending") {
+        toast.warn(result.msg);
+      } else {
+        toast.error(result.msg || "Payment could not be started.");
+      }
+      await refreshOrders();
+    } finally {
+      setIsPaying(false);
+    }
+  };
+
   const handleCancelOrder = async () => {
     if (!order?.orderId || !canCancelOrder) {
       return;
@@ -125,7 +174,11 @@ const TrackOrder = () => {
         ),
       );
 
-      toast.success("Order cancelled successfully");
+      toast.success(
+        order.paymentMethod === "razorpay" && order.paymentStatus === "success"
+          ? "Order cancelled. Your payment is being refunded to your original payment method."
+          : "Order cancelled successfully",
+      );
       setShowCancelDialog(false);
     } catch (cancelError) {
       toast.error(
@@ -234,9 +287,82 @@ const TrackOrder = () => {
           <p className="text-sm text-gray-600 mt-1">Order ID: {order.orderId}</p>
           <p className="text-sm text-gray-600">Placed on: {new Date(order.createdAt).toLocaleString()}</p>
           <p className="text-sm text-gray-600">Payment Method: {order.paymentMethod}</p>
-          <p className="text-base sm:text-lg font-semibold text-gray-900 mt-2">
-            Total: INR {Number(order.totalAmount || 0).toFixed(2)}
-          </p>
+          {order.paymentMethod === "razorpay" && (
+            <p className="text-sm text-gray-600 mt-1">
+              Payment Status:{" "}
+              <span
+                className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                  PAYMENT_STATUS_STYLES[order.paymentStatus] || "bg-gray-100 text-gray-800"
+                }`}
+              >
+                {PAYMENT_STATUS_LABELS[order.paymentStatus] || order.paymentStatus}
+              </span>
+            </p>
+          )}
+          {order.paymentMethod === "razorpay" && order.amountPaise != null ? (
+            <div className="mt-2 text-sm text-gray-700 max-w-xs">
+              {order.subtotalPaise != null && (
+                <div className="flex justify-between">
+                  <span>Items</span>
+                  <span>{paiseToRupees(order.subtotalPaise)}</span>
+                </div>
+              )}
+              {order.shippingPaise != null && (
+                <div className="flex justify-between">
+                  <span>Shipping</span>
+                  <span>
+                    {order.shippingPaise === 0 ? "FREE" : paiseToRupees(order.shippingPaise)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between text-base sm:text-lg font-semibold text-gray-900">
+                <span>Total</span>
+                <span>{paiseToRupees(order.amountPaise)}</span>
+              </div>
+            </div>
+          ) : (
+            <p className="text-base sm:text-lg font-semibold text-gray-900 mt-2">
+              Total: INR {Number(order.totalAmount || 0).toFixed(2)}
+            </p>
+          )}
+
+          {canPayNow(order) && (
+            <div className="mt-3 bg-yellow-50 border border-yellow-200 rounded-md p-3">
+              <p className="text-sm text-gray-700">
+                Payment is pending.
+                {order.paymentExpiresAt
+                  ? ` Pay before ${fmtDateTime(order.paymentExpiresAt)} or the order will be cancelled.`
+                  : ""}
+              </p>
+              <button
+                onClick={handlePayNow}
+                disabled={isPaying}
+                className="mt-2 bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-60"
+              >
+                {isPaying ? "Processing..." : `Pay now ${paiseToRupees(order.amountPaise)}`}
+              </button>
+            </div>
+          )}
+          {order.paymentMethod === "razorpay" &&
+            order.status === "pending" &&
+            order.paymentStatus === "pending" &&
+            isPaymentExpired(order) && (
+              <p className="mt-3 text-sm text-red-600">
+                The payment window for this order has expired. The order will be cancelled
+                automatically; please place a new order.
+              </p>
+            )}
+          {order.paymentMethod === "razorpay" && order.status === "cancelled" && (
+            <p className="mt-3 text-sm text-gray-700">
+              {order.paymentStatus === "refunded"
+                ? "This order was cancelled and your payment has been refunded. Refunds can take a few business days to reach your account."
+                : order.paymentStatus === "partially_refunded"
+                  ? "This order was cancelled and part of your payment has been refunded."
+                  : order.paymentStatus === "failed"
+                    ? "This order was cancelled before payment was completed. You have not been charged. If any amount was deducted it will be refunded automatically."
+                    : ""}
+            </p>
+          )}
         </div>
 
         <div className="bg-white rounded-lg shadow-sm p-4 sm:p-6">
@@ -336,6 +462,12 @@ const TrackOrder = () => {
             <p className="text-sm text-gray-600 mt-2">
               Are you sure you want to cancel this order?
             </p>
+            {order.paymentMethod === "razorpay" && order.paymentStatus === "success" && (
+              <p className="text-sm text-gray-600 mt-2">
+                Your payment of {paiseToRupees(order.amountPaise)} will be refunded to your
+                original payment method.
+              </p>
+            )}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 onClick={() => setShowCancelDialog(false)}

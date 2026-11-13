@@ -19,9 +19,15 @@ const OrderSchema = new mongoose.Schema({
             priceAtPurchase: { type: Number, required: true }
         }
     ],
-    totalAmount: { type: Number },
+    totalAmount: { type: Number }, // rupees; always amountPaise / 100
+    // Server-computed amounts in integer paise
+    subtotalPaise: { type: Number },
+    shippingPaise: { type: Number },
+    amountPaise: { type: Number },
+    // Razorpay orders: unpaid after this time the order is no longer payable
+    paymentExpiresAt: { type: Date },
     status: { type: String, enum: ['pending', 'paid', 'shipped', 'delivered', 'cancelled'], default: 'pending' },
-    paymentMethod: { type: String, enum: ['upi', 'cod', 'whatsapp'], default: 'upi' },
+    paymentMethod: { type: String, enum: ['upi', 'cod', 'whatsapp', 'razorpay'], default: 'upi' },
 
     // 🏦 UPI Details
     upiId: {
@@ -46,7 +52,7 @@ const OrderSchema = new mongoose.Schema({
     // 💸 Payment Status (Separate - Best Practice)
     paymentStatus: {
         type: String,
-        enum: ["pending", "success", "failed"],
+        enum: ["pending", "success", "failed", "refunded", "partially_refunded"],
         default: "pending",
     },
     shippingAddress: {

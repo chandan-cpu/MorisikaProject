@@ -10,6 +10,12 @@ import {
 import { toast } from "react-toastify";
 import api from "../../axios";
 import { useNavigate } from "react-router-dom";
+import {
+  fmtDateTime,
+  isPaymentExpired,
+  paiseToRupees,
+  startRazorpayPayment,
+} from "../../utils/razorpay";
 
 const Cart = () => {
   const dispatch = useDispatch();
@@ -19,6 +25,8 @@ const Cart = () => {
   const [showCheckoutForm, setShowCheckoutForm] = useState(false);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [latestWhatsAppLink, setLatestWhatsAppLink] = useState("");
+  // Razorpay order created at checkout but not yet paid (server-computed amounts)
+  const [pendingOrder, setPendingOrder] = useState(null);
   const [shippingAddress, setShippingAddress] = useState({
     fullName: "",
     phone: "",
@@ -87,18 +95,130 @@ const Cart = () => {
     setShowCheckoutForm(true);
   };
 
-  const handleWhatsAppPayment = async () => {
-    const requiredFields = [
-      "fullName",
-      "phone",
-      "addressLine1",
-      "city",
-      "state",
-      "pincode",
-    ];
+  const isAddressComplete = () =>
+    ["fullName", "phone", "addressLine1", "city", "state", "pincode"].every(
+      (field) => shippingAddress[field],
+    );
 
-    const missingField = requiredFields.find((field) => !shippingAddress[field]);
-    if (missingField) {
+  // Best effort: fetch the server's subtotal/shipping split for the order just created
+  const loadOrderBreakdown = async (orderId) => {
+    try {
+      const response = await api.get("/cart/orders");
+      const found = (response?.data?.orders || []).find(
+        (o) => o.orderId === orderId,
+      );
+      if (found) {
+        setPendingOrder((prev) =>
+          prev && prev.orderId === orderId
+            ? {
+                ...prev,
+                subtotalPaise: found.subtotalPaise,
+                shippingPaise: found.shippingPaise,
+              }
+            : prev,
+        );
+      }
+    } catch {
+      // total alone is still shown
+    }
+  };
+
+  const handleRazorpayPayment = async () => {
+    if (isProcessingPayment) return;
+    if (!pendingOrder && !isAddressComplete()) {
+      toast.error("Please fill all required address fields.");
+      return;
+    }
+
+    setIsProcessingPayment(true);
+    try {
+      let order = pendingOrder;
+      if (!order) {
+        const response = await api.post("/cart/checkout", {
+          shippingAddress,
+          paymentMethod: "razorpay",
+        });
+        order = {
+          orderId: response?.data?.orderId,
+          amountPaise: response?.data?.amountPaise,
+          paymentExpiresAt: response?.data?.paymentExpiresAt,
+        };
+        if (!order.orderId || !order.amountPaise) {
+          toast.error("Unable to prepare payment. Please try again.");
+          return;
+        }
+        setPendingOrder(order);
+        loadOrderBreakdown(order.orderId);
+      }
+
+      const result = await startRazorpayPayment(order.orderId, {
+        prefill: { name: shippingAddress.fullName, contact: shippingAddress.phone },
+        onPaymentFailed: () =>
+          toast.error("Payment failed. You can try again."),
+      });
+
+      switch (result.outcome) {
+        case "paid":
+          toast.success("Payment successful! Your order is confirmed.");
+          setPendingOrder(null);
+          dispatch(fetchCart());
+          navigate(`/track-order/${order.orderId}`);
+          break;
+        case "late_refund":
+          toast.error(result.msg);
+          setPendingOrder(null);
+          dispatch(fetchCart());
+          navigate(`/track-order/${order.orderId}`);
+          break;
+        case "pending":
+          toast.warn(result.msg);
+          dispatch(fetchCart());
+          navigate(`/track-order/${order.orderId}`);
+          break;
+        case "expired":
+        case "not_payable":
+          toast.error(result.msg);
+          setPendingOrder(null);
+          dispatch(fetchCart());
+          break;
+        case "dismissed":
+          toast.info(
+            "Payment not completed. Your order is on hold, you can retry below.",
+          );
+          break;
+        default:
+          toast.error(result.msg || "Payment could not be started.");
+      }
+    } catch (checkoutError) {
+      const data = checkoutError.response?.data;
+      toast.error(data?.msg || data?.error || "Checkout failed. Please try again.");
+      // A payment is already in flight for an earlier order: show that order instead
+      if (data?.code === "payment_in_progress" && data?.orderId) {
+        navigate(`/track-order/${data.orderId}`);
+      }
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
+
+  // Release the held order (stock is returned) so the cart can be edited and checked out afresh
+  const handleCancelPendingOrder = async () => {
+    if (!pendingOrder || isProcessingPayment) return;
+    setIsProcessingPayment(true);
+    try {
+      await api.patch(`/cart/order/${pendingOrder.orderId}/cancel`);
+      setPendingOrder(null);
+      dispatch(fetchCart());
+      toast.success("Order cancelled. Your cart is unchanged.");
+    } catch (cancelError) {
+      toast.error(cancelError.response?.data?.msg || "Could not cancel the order.");
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
+
+  const handleWhatsAppPayment = async () => {
+    if (!isAddressComplete()) {
       toast.error("Please fill all required address fields.");
       return;
     }
@@ -330,7 +450,7 @@ const Cart = () => {
                   </div>
                 </div>
                 <div className="flex justify-between text-base sm:text-lg font-medium pt-3 sm:pt-4 mb-4 sm:mb-6">
-                  <span>Total Amount</span>
+                  <span>Total Amount (estimate)</span>
                   <span>₹{finalAmount.toLocaleString("en-IN")}</span>
                 </div>
                 <div className="bg-green-50 border border-green-200 rounded-sm p-2.5 sm:p-3 mb-4 sm:mb-6">
@@ -409,6 +529,69 @@ const Cart = () => {
                     />
 
                     <h3 className="text-sm sm:text-base font-semibold text-gray-800 pt-2">
+                      Pay Online (Razorpay)
+                    </h3>
+
+                    {pendingOrder && (
+                      <div className="bg-yellow-50 border border-yellow-200 rounded-sm p-3 text-xs sm:text-sm text-gray-700 space-y-1">
+                        <p className="font-medium">
+                          Order {pendingOrder.orderId} is awaiting payment
+                        </p>
+                        {pendingOrder.subtotalPaise != null && (
+                          <div className="flex justify-between">
+                            <span>Items</span>
+                            <span>{paiseToRupees(pendingOrder.subtotalPaise)}</span>
+                          </div>
+                        )}
+                        {pendingOrder.shippingPaise != null && (
+                          <div className="flex justify-between">
+                            <span>Shipping</span>
+                            <span>
+                              {pendingOrder.shippingPaise === 0
+                                ? "FREE"
+                                : paiseToRupees(pendingOrder.shippingPaise)}
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex justify-between font-semibold">
+                          <span>Amount to pay</span>
+                          <span>{paiseToRupees(pendingOrder.amountPaise)}</span>
+                        </div>
+                        {pendingOrder.paymentExpiresAt && (
+                          <p className="text-gray-600">
+                            {isPaymentExpired(pendingOrder)
+                              ? "Payment window has expired."
+                              : `Pay before ${fmtDateTime(pendingOrder.paymentExpiresAt)}`}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      onClick={handleRazorpayPayment}
+                      disabled={
+                        isProcessingPayment ||
+                        Boolean(pendingOrder && isPaymentExpired(pendingOrder))
+                      }
+                      className="w-full bg-blue-600 text-white py-2.5 rounded-sm font-medium hover:bg-blue-700 disabled:opacity-60"
+                    >
+                      {isProcessingPayment
+                        ? "Processing..."
+                        : pendingOrder
+                          ? `Pay ${paiseToRupees(pendingOrder.amountPaise)}`
+                          : "Pay Online"}
+                    </button>
+                    {pendingOrder && (
+                      <button
+                        onClick={handleCancelPendingOrder}
+                        disabled={isProcessingPayment}
+                        className="w-full border border-gray-300 text-gray-700 py-2 rounded-sm text-sm hover:bg-gray-50 disabled:opacity-60"
+                      >
+                        Cancel this order and edit cart
+                      </button>
+                    )}
+
+                    <h3 className="text-sm sm:text-base font-semibold text-gray-800 pt-2">
                       WhatsApp Payment Request
                     </h3>
                     <p className="text-xs sm:text-sm text-gray-600">
@@ -417,7 +600,7 @@ const Cart = () => {
 
                     <button
                       onClick={handleWhatsAppPayment}
-                      disabled={isProcessingPayment}
+                      disabled={isProcessingPayment || Boolean(pendingOrder)}
                       className="w-full bg-green-600 text-white py-2.5 rounded-sm font-medium hover:bg-green-700 disabled:opacity-60"
                     >
                       {isProcessingPayment ? "Processing..." : "Request Payment on WhatsApp"}
