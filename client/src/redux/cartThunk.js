@@ -12,7 +12,9 @@ export const addToCart = createAsyncThunk(
             toast.success(res.data.msg);
             return res.data.cartItems;
         } catch (error) {
-            return rejectWithValue(error.message);
+            const msg = error.response?.data?.msg || error.message;
+            toast.error(msg);
+            return rejectWithValue(msg);
         }
     }
 )

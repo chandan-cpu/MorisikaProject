@@ -62,6 +62,22 @@ const OrderSchema = new mongoose.Schema({
 
         country: { type: String, default: "India" }
     },
+    // Admin fields
+    statusHistory: [
+        {
+            status: { type: String },
+            note: { type: String },
+            changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            at: { type: Date, default: Date.now }
+        }
+    ],
+    // true while this order is holding stock; set false once stock is returned
+    stockDeducted: { type: Boolean, default: false },
+    adminNotes: { type: String, default: '' },
+    courier: { type: String, default: '' },
+    trackingNumber: { type: String, default: '' },
+    shippedAt: { type: Date },
+    deliveredAt: { type: Date },
     orderType: { type: String, enum: ['Cart', 'BuyNow'], default: 'Cart' }
 
 }, { timestamps: true });

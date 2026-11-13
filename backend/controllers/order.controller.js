@@ -1,6 +1,7 @@
 const Cart = require('../models/Cart.model')
 const Order = require('../models/Order.model')
 const Product = require('../models/Product.Model');
+const { reserveStock, restoreStock } = require('../utils/inventory');
 
 const buildUpiLink = ({ upiId, amount, orderId }) => {
     const params = new URLSearchParams({
@@ -117,19 +118,36 @@ const createOrderWithAddress = async (rq, res) => {
             ? buildUpiLink({ upiId: selectedUpiId, amount: totalAmount, orderId })
             : null;
 
-        const order = await Order.create({
-            user: userId,
-            orderId,
-            items: orderItems,
-            totalAmount,
-            shippingAddress,
-            paymentMethod,
-            upiId: paymentMethod === 'upi' ? selectedUpiId : null,
-            upiLink,
-            paymentStatus: 'pending',
-            status: 'pending',
-            orderType: 'Cart',
-        });
+        // Take stock first (all-or-nothing)
+        const reservation = await reserveStock(orderItems, orderId);
+        if (!reservation.ok) {
+            return res.status(409).json({
+                msg: reservation.available > 0
+                    ? `Only ${reservation.available} left of "${reservation.name}". Please reduce the quantity.`
+                    : `"${reservation.name || 'An item'}" is out of stock. Please remove it from your cart.`,
+            });
+        }
+
+        let order;
+        try {
+            order = await Order.create({
+                user: userId,
+                orderId,
+                items: orderItems,
+                totalAmount,
+                shippingAddress,
+                paymentMethod,
+                upiId: paymentMethod === 'upi' ? selectedUpiId : null,
+                upiLink,
+                paymentStatus: 'pending',
+                status: 'pending',
+                orderType: 'Cart',
+                stockDeducted: true,
+            });
+        } catch (err) {
+            await restoreStock(orderItems, orderId, 'Order creation failed');
+            throw err;
+        }
 
         // Clear cart after checkout initiation.
         await Cart.findOneAndUpdate(
@@ -211,6 +229,12 @@ const cancelOrderByUser = async (req, res) => {
         order.status = 'cancelled';
         if (order.paymentStatus === 'pending') {
             order.paymentStatus = 'failed';
+        }
+
+        // Return the held stock (once)
+        if (order.stockDeducted) {
+            order.stockDeducted = false;
+            await restoreStock(order.items, order.orderId, 'Cancelled by customer');
         }
 
         await order.save();

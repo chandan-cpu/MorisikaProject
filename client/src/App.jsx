@@ -12,6 +12,7 @@ import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import CustomerDashboard from "./pages/CustomerDashboard";
 import ProtectedRoute from "./components/ProtectedRoute";
+import AdminRoute from "./components/AdminRoute";
 import { ToastContainer } from "react-toastify";
 import { useDispatch } from "react-redux";
 import { useEffect } from "react";
@@ -26,6 +27,9 @@ import SideMenu from "./admin/components/layouts/SideMenu";
 import Productpage from "./admin/components/pages/Productpage";
 import AdminProductsLayout from "./admin/components/AdminProductsLayout";
 import OrderStatistics from "./admin/components/pages/OrderStatistics";
+import Inventory from "./admin/components/pages/Inventory";
+import Categories from "./admin/components/pages/Categories";
+import Reviews from "./admin/components/pages/Reviews";
 
 // Landing Page Component
 const LandingPage = () => (
@@ -65,9 +69,19 @@ export default function App() {
       <Routes>
         <Route path="/" element={<LandingPage />} />
 
-        <Route path="/" element={<AdminProductsLayout />}>
+        <Route
+          path="/"
+          element={
+            <AdminRoute>
+              <AdminProductsLayout />
+            </AdminRoute>
+          }
+        >
           <Route path="admin" element={<OrderStatistics />} />
-          <Route path="products" element={<Productpage />} />
+          <Route path="admin/products" element={<Productpage />} />
+          <Route path="admin/inventory" element={<Inventory />} />
+          <Route path="admin/categories" element={<Categories />} />
+          <Route path="admin/reviews" element={<Reviews />} />
         </Route>
         <Route path="/browse" element={<BrowseRange />} />
         <Route path="/inspiration" element={<InspirationCollection />} />

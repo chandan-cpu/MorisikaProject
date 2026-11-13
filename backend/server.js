@@ -7,6 +7,7 @@ const authRoutes=require('./routes/auth.routes');
 const productRoutes=require('./routes/product.routes.js')
 const cloudeRoute=require('./routes/upload')
 const orderAndCartRoutes=require('./routes/orderAndCart.routes');
+const adminRoutes=require('./routes/admin.routes');
 
 require('dotenv').config();
 const app=express();
@@ -16,9 +17,10 @@ app.set('trust proxy', 1);
 
 // Set custom DNS servers to resolve MongoDB SRV records
 dns.setServers(['1.1.1.1', '8.8.8.8']);
+//  'https://morisikaproject-4.onrender.com',
 
 const allowedOrigins = [
-  'https://morisikaproject-4.onrender.com',
+ 'http://localhost:5173',
   process.env.FRONTEND_URL,
   ...(process.env.FRONTEND_URLS ? process.env.FRONTEND_URLS.split(',').map((url) => url.trim()) : []),
 ].filter(Boolean);
@@ -51,6 +53,9 @@ app.use('/api/product',productRoutes);
 
 //order and cart routes
 app.use('/api/cart',orderAndCartRoutes);
+
+//admin routes (admin role required)
+app.use('/api/admin',adminRoutes);
 
 require('./config/cleanUp');
 

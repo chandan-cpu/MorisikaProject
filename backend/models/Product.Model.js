@@ -48,6 +48,12 @@ const productSchema = new mongoose.Schema(
       min: 0,
     },
 
+    lowStockThreshold: {
+      type: Number,
+      default: 5,
+      min: 0,
+    },
+
     images: [
       {
         type: String, // image URL
@@ -83,6 +89,10 @@ const productSchema = new mongoose.Schema(
         comment: {
           type: String,
           maxlength: 500
+        },
+        createdAt: {
+          type: Date,
+          default: Date.now
         }
       }
     ],

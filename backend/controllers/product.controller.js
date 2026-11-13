@@ -104,8 +104,6 @@ const updateProduct= async (req,res)=>{
       "category",
       "brand",
       "stock",
-      "featured",
-      "isActive"
     ];
 
     fields.forEach(field=>{
@@ -114,22 +112,49 @@ const updateProduct= async (req,res)=>{
         product[field]=req.body[field];
       }
     })
+
+    // Booleans arrive as strings from FormData ("true"/"false") — cast explicitly
+    if (req.body.featured !== undefined) {
+      product.featured = req.body.featured === true || req.body.featured === 'true';
+    }
+    if (req.body.isActive !== undefined) {
+      product.isActive = req.body.isActive === true || req.body.isActive === 'true';
+    }
+
        // update slug if name changed
     if (req.body.name) {
       product.slug = slugify(req.body.name, { lower: true });
     }
 
+    // Normalize existing image list (stored as strings, but tolerate object shape)
+    const existingUrls = (product.images || []).map((img) =>
+      typeof img === 'string' ? img : img.url
+    ).filter(Boolean);
+
+    // If the client sends keepImages, keep those and delete the rest from Cloudinary.
+    // Otherwise fall back to the old behaviour (replace all when new files arrive).
+    let keepImages = null;
+    if (req.body.keepImages !== undefined) {
+      try {
+        keepImages = JSON.parse(req.body.keepImages || '[]');
+      } catch {
+        keepImages = existingUrls;
+      }
+    }
+
     if(req.files && req.files.length>0){
-      // Delete old images from Cloudinary before uploading new ones
-      if (product.images && product.images.length > 0) {
-        for (const url of product.images) {
-          const publicId = getPublicIdFromUrl(url);
-          if (publicId) {
-            try {
-              await cloudinary.uploader.destroy(publicId);
-            } catch (err) {
-              console.error(`Failed to delete old Cloudinary image ${publicId}:`, err.message);
-            }
+      const toDelete = keepImages !== null
+        ? existingUrls.filter((u) => !keepImages.includes(u))
+        : existingUrls;
+
+      // Delete removed/old images from Cloudinary before uploading new ones
+      for (const url of toDelete) {
+        const publicId = getPublicIdFromUrl(url);
+        if (publicId) {
+          try {
+            await cloudinary.uploader.destroy(publicId);
+          } catch (err) {
+            console.error(`Failed to delete old Cloudinary image ${publicId}:`, err.message);
           }
         }
       }
@@ -154,7 +179,21 @@ const updateProduct= async (req,res)=>{
         })
         newImageUrls.push(result.secure_url);
       }
-      product.images=newImageUrls;
+      product.images = keepImages !== null ? [...keepImages, ...newImageUrls] : newImageUrls;
+    } else if (keepImages !== null) {
+      // No new files, but the client removed some images — apply keepImages
+      const toDelete = existingUrls.filter((u) => !keepImages.includes(u));
+      for (const url of toDelete) {
+        const publicId = getPublicIdFromUrl(url);
+        if (publicId) {
+          try {
+            await cloudinary.uploader.destroy(publicId);
+          } catch (err) {
+            console.error(`Failed to delete Cloudinary image ${publicId}:`, err.message);
+          }
+        }
+      }
+      product.images = keepImages;
     }
 
     await product.save();

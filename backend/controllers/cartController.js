@@ -9,12 +9,24 @@ const productAddedToCart = async (req, res) => {
     const userId = req.user.id;
     const { productId } = req.params;
     try {
+        const product = await Product.findById(productId);
+        if (!product || product.isActive === false) {
+            return res.status(404).json({ msg: 'Product not found' });
+        }
+        if (product.stock < 1) {
+            return res.status(409).json({ msg: 'This product is out of stock' });
+        }
+        // Don't let the cart exceed available stock
+        const existing = await Cart.findOne({ user: userId, 'items.product': productId }, { 'items.$': 1 });
+        if (existing && existing.items[0].quantity + 1 > product.stock) {
+            return res.status(409).json({ msg: `Only ${product.stock} available in stock` });
+        }
+
         const cartExists = await Cart.findOneAndUpdate(
             { user: userId, 'items.product': productId },
             { $inc: { 'items.$.quantity': 1 } }
         )
         if (!cartExists) {
-            const product = await Product.findById(productId);
             await Cart.findOneAndUpdate(
                 { user: userId },
                 { $push: { items: { product: productId, quantity: 1, priceAtAddition: product.price } } },
@@ -83,6 +95,14 @@ const updateCartItemQuantity= async(req ,res)=>{
     try {
         const userId=req.user.id;
         const {productId, delta} = req.body;
+
+        if (delta > 0) {
+            const product = await Product.findById(productId).select('stock');
+            const existing = await Cart.findOne({ user: userId, 'items.product': productId }, { 'items.$': 1 });
+            if (product && existing && existing.items[0].quantity + delta > product.stock) {
+                return res.status(409).json({ msg: `Only ${product.stock} available in stock` });
+            }
+        }
 
         // Update the quantity mathematically in the database
         const cart =await Cart.findOneAndUpdate(
