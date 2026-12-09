@@ -14,7 +14,6 @@ import {
 import { Images } from "../data/mock";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { logout } from "../redux/authSlice";
 import { fetchCart } from "../redux/cartThunk";
 import { resetCartState } from "../redux/cartSlice";
 import { logoutUser } from "../redux/authThunk";

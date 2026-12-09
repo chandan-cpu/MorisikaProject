@@ -61,7 +61,7 @@ export default function Signup() {
       setPendingEmail(payload.email);
       setShowOtpDialog(true);
       toast.success("Signup successful. Enter OTP sent to your email.");
-    } catch (_error) {
+    } catch {
       // Error toast handled by redux state effect.
     }
   };

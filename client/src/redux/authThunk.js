@@ -48,7 +48,7 @@ export const logoutUser=createAsyncThunk(
         try {
             await api.post('/auth/logout');
             return true; // Logout successful
-        } catch (error) {
+        } catch {
             return rejectWithValue("Failed to logout");
         }
     }

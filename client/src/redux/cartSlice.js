@@ -68,7 +68,7 @@ const cartSlice = createSlice({
         state.error = null;
       })
       /* --- UPDATE QUANTITY (The Missing Piece!) --- */
-      .addCase(updateQuantity.pending, (state) => {
+      .addCase(updateQuantity.pending, () => {
     
       })
       .addCase(updateQuantity.fulfilled, (state, action) => {

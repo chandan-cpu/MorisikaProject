@@ -1,7 +1,7 @@
 import { Boxes, LayoutDashboard, LogOut, Menu, Package, Store, Star, Tags } from 'lucide-react';
 import React from 'react';
 import { useDispatch } from 'react-redux';
-import { useSidebar } from '../../context/SidebarContext';
+import { useSidebar } from '../../context/useSidebar';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { logoutUser } from '../../../redux/authThunk';
 

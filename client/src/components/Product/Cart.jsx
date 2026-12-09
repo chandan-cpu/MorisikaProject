@@ -20,7 +20,7 @@ import {
 const Cart = () => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { cartItems, loading, error } = useSelector((state) => state.cart);
+  const { cartItems } = useSelector((state) => state.cart);
   console.log("Cart Items from Redux:", cartItems); // Debug log
   const [showCheckoutForm, setShowCheckoutForm] = useState(false);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);

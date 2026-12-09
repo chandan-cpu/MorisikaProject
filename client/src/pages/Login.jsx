@@ -47,7 +47,7 @@ const handelSubmit = async (e) => {
   try {
     await dispatch(loginUser(formData)).unwrap();
     navigate("/cart");
-  } catch (err) {
+  } catch {
     // Error is already handled by the rejected case in authSlice
     // toast will show via the useEffect above
   }
